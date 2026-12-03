@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -trimpath -ldflags="-s -w -X github.com/thekiharani/monitor/internal/host.version=${VERSION}" -o /out/monitor ./cmd/host \
     && mkdir -p /out/data
 
-FROM debian:13.7-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS smart-tools
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS smart-tools
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends smartmontools \
     && mkdir -p /out/bin /out/lib /out/rootfs /out/status.d \
@@ -30,7 +30,7 @@ RUN mkdir -p /out/rootfs/usr \
          if [ -d "/out/rootfs/$libdir" ]; then mv "/out/rootfs/$libdir" /out/rootfs/usr/; fi; \
        done
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:25ac8f0c3b2334a9eb05452266bd4697864a8c8ef0ef71e5e6480d7f92868329
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=smart-tools /out/rootfs /
 COPY --from=smart-tools /out/bin /opt/smart/bin
 COPY --from=smart-tools /out/lib /opt/smart/lib
