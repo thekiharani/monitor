@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1.11.0
+# syntax=docker/dockerfile:1
 
-FROM node:24.20.0-trixie-slim AS dashboard-builder
+FROM node:24.24.0-trixie-slim AS dashboard-builder
 WORKDIR /src/dashboard
 RUN corepack enable
 COPY cloud/dashboard/package.json cloud/dashboard/pnpm-lock.yaml cloud/dashboard/pnpm-workspace.yaml ./
@@ -13,7 +13,7 @@ COPY cloud/dashboard/src ./src
 COPY cloud/dashboard/tests ./tests
 RUN pnpm build
 
-FROM golang:1.27.2-trixie AS go-builder
+FROM golang:1.27.5-trixie AS go-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download

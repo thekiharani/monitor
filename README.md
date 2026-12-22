@@ -9,7 +9,7 @@ Server and uptime monitoring in Go, with two independently deployed services.
 
 ## Get started
 
-For native Host monitoring, install Go 1.27.2 or later and run from the repository root:
+For native Host monitoring, install Go 1.27.5 or later and run from the repository root:
 
 ```sh
 go run ./cmd/host
