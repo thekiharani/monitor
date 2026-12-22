@@ -351,7 +351,7 @@ Setting `MONITOR_SMART_ENABLED=false` stops integrated scanning. Docker device p
 
 The standalone `smart` command remains available in the same image for diagnostics or existing report-producing integrations. `SMART_FILE` overrides the output file. Native SMART scanning requires `smartctl` on `PATH`; invalid enabled settings or a missing tool refuse startup.
 
-Host upkeep checks reboot flags and unattended-upgrade timestamps every minute. Update counts are checked every 30 minutes using the host's dpkg database and uncompressed APT `*_Packages` lists. Missing data appears as unknown. The monitor refreshes indexes and installs updates only when an operator asks; see [Installing updates](#installing-updates).
+Host upkeep checks reboot flags and package update timestamps every minute. Update counts are checked every 30 minutes using the host's dpkg database and APT `*_Packages` (including `.gz`) lists, cached while those files are unchanged, and note when the local package index is stale. Missing data appears as unknown. The monitor refreshes indexes and installs updates only when an operator asks; see [Installing updates](#installing-updates).
 
 ### Rebooting the host
 

@@ -460,6 +460,122 @@ func TestUpdatesUnknownWithoutDpkg(t *testing.T) {
 	}
 }
 
+func writeGzipFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	if _, err := gw.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdatesReadGzipListsAndDeduplicate(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"var/lib/dpkg/status": "Package: openssl\nStatus: install ok installed\nArchitecture: amd64\nVersion: 3.5.1-1\n\n" +
+			"Package: curl\nStatus: install ok installed\nArchitecture: amd64\nVersion: 8.14.1-2\n\n" +
+			"Package: tzdata\nStatus: install ok installed\nArchitecture: all\nVersion: 2025b-4\n\n",
+		"var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages": "Package: tzdata\nArchitecture: all\nVersion: 2025c-1\n",
+		"var/lib/apt/lists/deb.debian.org_debian_dists_trixie-backports_InRelease":        "Suite: trixie-backports\nNotAutomatic: yes\n",
+	})
+	// Uncompressed tzdata list exists above, so this older/conflicting .gz copy must be ignored in favor of the uncompressed file.
+	writeGzipFile(t, filepath.Join(root, "var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages.gz"), "Package: curl\nArchitecture: amd64\nVersion: 9.0.0-1\n")
+	writeGzipFile(t, filepath.Join(root, "var/lib/apt/lists/security.debian.org_debian-security_dists_trixie-security_main_binary-amd64_Packages.gz"), "Package: openssl\nArchitecture: amd64\nVersion: 3.5.1-1+deb13u1\n")
+	writeGzipFile(t, filepath.Join(root, "var/lib/apt/lists/deb.debian.org_debian_dists_trixie-backports_main_binary-amd64_Packages.gz"), "Package: curl\nArchitecture: amd64\nVersion: 8.16.0-1~bpo13+1\n")
+
+	u := (&HealthCollector{root: root}).CheckUpdates(context.Background())
+	if u == nil || u.Pending != 2 || u.Security != 1 {
+		t.Fatalf("updates = %+v, want 2 pending (openssl, tzdata) and 1 security", u)
+	}
+}
+
+func TestUpdatesCacheAndTrackListsUpdatedAt(t *testing.T) {
+	t0 := time.Unix(1700000000, 0)
+	t1 := t0.Add(2 * time.Hour)
+	t2 := t0.Add(6 * time.Hour)
+
+	root := writeTree(t, map[string]string{
+		"var/lib/dpkg/status":                                                            "Package: openssl\nStatus: install ok installed\nArchitecture: amd64\nVersion: 3.5.1-1\n\n",
+		"var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages": "Package: openssl\nArchitecture: amd64\nVersion: 3.5.1-1\n",
+		"var/lib/apt/lists/deb.debian.org_debian_dists_trixie_InRelease":                  "Suite: trixie\n",
+		"var/lib/apt/periodic/update-stamp":                                               "",
+	})
+	statusPath := filepath.Join(root, "var/lib/dpkg/status")
+	listPath := filepath.Join(root, "var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages")
+	inReleasePath := filepath.Join(root, "var/lib/apt/lists/deb.debian.org_debian_dists_trixie_InRelease")
+	updateStampPath := filepath.Join(root, "var/lib/apt/periodic/update-stamp")
+	for p, ts := range map[string]time.Time{
+		statusPath:      t0,
+		listPath:        t0,
+		inReleasePath:   t1,
+		updateStampPath: t0,
+	} {
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c := &HealthCollector{root: root}
+	u1 := c.CheckUpdates(context.Background())
+	if u1 == nil || u1.Pending != 0 || u1.ListsUpdatedAt != t1.Unix() || c.updatesParses != 1 {
+		t.Fatalf("first check = %+v parses=%d, want 0 pending, listsUpdatedAt=%d, parses=1", u1, c.updatesParses, t1.Unix())
+	}
+
+	u2 := c.CheckUpdates(context.Background())
+	if u2 == nil || u2.Pending != 0 || u2.ListsUpdatedAt != t1.Unix() || c.updatesParses != 1 {
+		t.Fatalf("cached check = %+v parses=%d, want cache hit with parses=1", u2, c.updatesParses)
+	}
+
+	// Updating a package list file must invalidate the cache and update ListsUpdatedAt.
+	if err := os.WriteFile(listPath, []byte("Package: openssl\nArchitecture: amd64\nVersion: 3.5.1-2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(listPath, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+	u3 := c.CheckUpdates(context.Background())
+	if u3 == nil || u3.Pending != 1 || u3.ListsUpdatedAt != t2.Unix() || c.updatesParses != 2 {
+		t.Fatalf("invalidated check = %+v parses=%d, want 1 pending, listsUpdatedAt=%d, parses=2", u3, c.updatesParses, t2.Unix())
+	}
+}
+
+func TestHealthCollectTracksNewestLastUpdated(t *testing.T) {
+	tAuto := time.Unix(1700000000, 0)
+	tUpgrade := tAuto.Add(24 * time.Hour)
+	tDpkg := tAuto.Add(48 * time.Hour)
+
+	root := writeTree(t, map[string]string{
+		"var/lib/apt/periodic/unattended-upgrades-stamp": "",
+		"var/lib/apt/periodic/upgrade-stamp":             "",
+		"var/lib/dpkg/status":                            "",
+	})
+	for rel, ts := range map[string]time.Time{
+		"var/lib/apt/periodic/unattended-upgrades-stamp": tAuto,
+		"var/lib/apt/periodic/upgrade-stamp":             tUpgrade,
+		"var/lib/dpkg/status":                            tDpkg,
+	} {
+		if err := os.Chtimes(filepath.Join(root, rel), ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h := (&HealthCollector{root: root}).Collect(context.Background())
+	if h.LastAutoUpdate != tAuto.Unix() || h.LastUpdated != tDpkg.Unix() {
+		t.Fatalf("health = %+v, want lastAutoUpdate=%d lastUpdated=%d", h, tAuto.Unix(), tDpkg.Unix())
+	}
+}
+
 func TestDiskLatencyAndQueueFromDiskstats(t *testing.T) {
 	sys := writeTree(t, map[string]string{"block/vda/x": ""})
 	proc := writeTree(t, map[string]string{"diskstats": "252 0 vda 100 0 800 200 100 0 800 500 0 1000 4000\n"})
