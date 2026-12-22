@@ -1164,12 +1164,21 @@ function renderProcesses(s) {
   list("procs-mem", s.processes.byMemory ?? [], (p) => formatBytes(p.rss));
 }
 
+const STALE_INDEX = 72 * 3600;
+
 function renderUpkeep(s) {
   const h = s.health;
-  const updates = h.updates ? (h.updates.pending ? `${h.updates.pending} waiting${h.updates.security ? ` · ${h.updates.security} security` : ""}` : "up to date") : "-";
+  const staleIndex = Boolean(h.updates && !h.updates.pending && h.updates.listsUpdatedAt && Date.now() / 1000 - h.updates.listsUpdatedAt > STALE_INDEX);
+  const updates = !h.updates
+    ? "-"
+    : h.updates.pending
+      ? `${h.updates.pending} waiting${h.updates.security ? ` · ${h.updates.security} security` : ""}`
+      : staleIndex
+        ? `up to date · index ${formatAgo(h.updates.listsUpdatedAt)}`
+        : "up to date";
   rows("upkeep", [
     ["Updates", updates],
-    ["Auto-updates ran", formatAgo(h.lastAutoUpdate)],
+    ["Last updated", formatAgo(h.lastUpdated || h.lastAutoUpdate)],
     ["Reboot needed", h.rebootRequired ? "yes" : "no"],
     ["Drive check", h.smart ? formatAgo(h.smart.checkedAt) : "not set up"],
   ]);
@@ -3165,7 +3174,12 @@ function renderUpdates() {
   const failed = recent && u.exitStatus !== 0;
   let message = state.updatesStatusError || u?.reason || (u ? updatesOutcome(u) : "");
   if (u?.available && !u.running && (!message || !recent)) {
-    const waiting = pending ? `${pending} waiting${security ? `, ${security} security` : ""}.` : "The host is up to date.";
+    const staleIndex = Boolean(!pending && counts?.listsUpdatedAt && Date.now() / 1000 - counts.listsUpdatedAt > STALE_INDEX);
+    const waiting = pending
+      ? `${pending} waiting${security ? `, ${security} security` : ""}.`
+      : staleIndex
+        ? `Up to date (package index ${formatAgo(counts.listsUpdatedAt)}).`
+        : "The host is up to date.";
     message = message ? `${waiting} ${message}` : waiting;
   }
   if (recent && !failed && state.latest?.health?.rebootRequired) message += " Reboot to finish.";

@@ -3,16 +3,20 @@ package host
 import (
 	"bufio"
 	"cmp"
+	"compress/gzip"
 	"context"
 	json "encoding/json/v2"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -36,14 +40,16 @@ type SmartReport struct {
 }
 
 type Updates struct {
-	Pending   int   `json:"pending"`
-	Security  int   `json:"security"`
-	CheckedAt int64 `json:"checkedAt"`
+	Pending        int   `json:"pending"`
+	Security       int   `json:"security"`
+	CheckedAt      int64 `json:"checkedAt"`
+	ListsUpdatedAt int64 `json:"listsUpdatedAt,omitzero"`
 }
 
 type HostHealth struct {
 	RebootRequired bool         `json:"rebootRequired"`
 	LastAutoUpdate int64        `json:"lastAutoUpdate"`
+	LastUpdated    int64        `json:"lastUpdated,omitzero"`
 	Updates        *Updates     `json:"updates"`
 	Smart          *SmartReport `json:"smart"`
 }
@@ -51,6 +57,11 @@ type HostHealth struct {
 type HealthCollector struct {
 	root      string
 	smartFile string
+
+	mu            sync.Mutex
+	updatesKey    string
+	cachedUpdates *Updates
+	updatesParses int
 }
 
 func (c *HealthCollector) Collect(context.Context) HostHealth {
@@ -62,6 +73,12 @@ func (c *HealthCollector) Collect(context.Context) HostHealth {
 	}
 	if st, err := os.Stat(filepath.Join(c.root, "var/lib/apt/periodic/unattended-upgrades-stamp")); err == nil {
 		h.LastAutoUpdate = st.ModTime().Unix()
+		h.LastUpdated = max(h.LastUpdated, h.LastAutoUpdate)
+	}
+	for _, rel := range []string{"var/lib/apt/periodic/upgrade-stamp", "var/lib/dpkg/status"} {
+		if st, err := os.Stat(filepath.Join(c.root, rel)); err == nil {
+			h.LastUpdated = max(h.LastUpdated, st.ModTime().Unix())
+		}
 	}
 	if b, err := os.ReadFile(c.smartFile); err == nil {
 		var report SmartReport
@@ -73,12 +90,57 @@ func (c *HealthCollector) Collect(context.Context) HostHealth {
 }
 
 func (c *HealthCollector) CheckUpdates(context.Context) *Updates {
-	installed := readInstalled(filepath.Join(c.root, "var/lib/dpkg/status"))
-	if len(installed) == 0 {
+	statusPath := filepath.Join(c.root, "var/lib/dpkg/status")
+	statusInfo, err := os.Stat(statusPath)
+	if err != nil {
+		c.clearUpdatesCache()
 		return nil
 	}
-	lists, _ := filepath.Glob(filepath.Join(c.root, "var/lib/apt/lists/*_Packages"))
+	lists, releaseFiles := aptPackageLists(filepath.Join(c.root, "var/lib/apt/lists"))
 	if len(lists) == 0 {
+		c.clearUpdatesCache()
+		return nil
+	}
+
+	var key strings.Builder
+	var listsUpdatedAt int64
+	appendStat := func(path string, st os.FileInfo) {
+		fmt.Fprintf(&key, "%s|%d|%d\n", path, st.ModTime().UnixNano(), st.Size())
+	}
+	appendStat(statusPath, statusInfo)
+	for _, list := range lists {
+		if st, err := os.Stat(list); err == nil {
+			appendStat(list, st)
+			listsUpdatedAt = max(listsUpdatedAt, st.ModTime().Unix())
+		}
+	}
+	for _, rel := range releaseFiles {
+		if st, err := os.Stat(rel); err == nil {
+			appendStat(rel, st)
+			listsUpdatedAt = max(listsUpdatedAt, st.ModTime().Unix())
+		}
+	}
+	updateStamp := filepath.Join(c.root, "var/lib/apt/periodic/update-stamp")
+	if st, err := os.Stat(updateStamp); err == nil {
+		appendStat(updateStamp, st)
+		listsUpdatedAt = max(listsUpdatedAt, st.ModTime().Unix())
+	}
+
+	cacheKey := key.String()
+	now := time.Now().Unix()
+
+	c.mu.Lock()
+	if c.updatesKey == cacheKey && c.cachedUpdates != nil {
+		cached := *c.cachedUpdates
+		cached.CheckedAt = now
+		c.mu.Unlock()
+		return &cached
+	}
+	c.mu.Unlock()
+
+	installed := readInstalled(statusPath)
+	if len(installed) == 0 {
+		c.clearUpdatesCache()
 		return nil
 	}
 	newest := map[string]string{}
@@ -101,7 +163,7 @@ func (c *HealthCollector) CheckUpdates(context.Context) *Updates {
 			}
 		})
 	}
-	u := &Updates{CheckedAt: time.Now().Unix()}
+	u := &Updates{CheckedAt: now, ListsUpdatedAt: listsUpdatedAt}
 	for name, pkg := range installed {
 		if v, ok := newest[name]; ok && compareDebVersions(v, pkg.version) > 0 {
 			u.Pending++
@@ -110,7 +172,63 @@ func (c *HealthCollector) CheckUpdates(context.Context) *Updates {
 			u.Security++
 		}
 	}
+
+	c.mu.Lock()
+	c.updatesKey = cacheKey
+	cached := *u
+	c.cachedUpdates = &cached
+	c.updatesParses++
+	c.mu.Unlock()
 	return u
+}
+
+func (c *HealthCollector) clearUpdatesCache() {
+	c.mu.Lock()
+	c.updatesKey = ""
+	c.cachedUpdates = nil
+	c.mu.Unlock()
+}
+
+func aptPackageLists(dir string) ([]string, []string) {
+	uncompressed, _ := filepath.Glob(filepath.Join(dir, "*_Packages"))
+	compressed, _ := filepath.Glob(filepath.Join(dir, "*_Packages.gz"))
+	byLogical := map[string]string{}
+	for _, p := range uncompressed {
+		byLogical[filepath.Base(p)] = p
+	}
+	for _, p := range compressed {
+		logical := strings.TrimSuffix(filepath.Base(p), ".gz")
+		if _, exists := byLogical[logical]; !exists {
+			byLogical[logical] = p
+		}
+	}
+	lists := make([]string, 0, len(byLogical))
+	for _, p := range byLogical {
+		lists = append(lists, p)
+	}
+	slices.Sort(lists)
+
+	relSeen := map[string]bool{}
+	var releaseFiles []string
+	for _, list := range lists {
+		host, rest, ok := strings.Cut(filepath.Base(list), "_dists_")
+		if !ok {
+			continue
+		}
+		suite, _, _ := strings.Cut(rest, "_")
+		for _, name := range []string{"InRelease", "Release"} {
+			p := filepath.Join(dir, host+"_dists_"+suite+"_"+name)
+			if relSeen[p] {
+				continue
+			}
+			relSeen[p] = true
+			if _, err := os.Stat(p); err == nil {
+				releaseFiles = append(releaseFiles, p)
+			}
+		}
+	}
+	slices.Sort(releaseFiles)
+	return lists, releaseFiles
 }
 
 type installedPackage struct{ version, arch string }
@@ -148,7 +266,16 @@ func eachStanza(path string, fn func(map[string]string)) {
 		return
 	}
 	defer f.Close()
-	scanner := bufio.NewScanner(f)
+	var r io.Reader = f
+	if strings.HasSuffix(path, ".gz") {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return
+		}
+		defer gz.Close()
+		r = gz
+	}
+	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	fields := map[string]string{}
 	for scanner.Scan() {
@@ -772,9 +899,6 @@ func assess(s Snapshot, avg Averages) Verdict {
 	}
 	if h.Updates != nil && h.Updates.Security > 0 {
 		add(levelWarn, "upkeep", "security-updates", "%d security %s waiting", h.Updates.Security, plural(h.Updates.Security, "update", "updates"))
-	}
-	if h.LastAutoUpdate > 0 && time.Since(time.Unix(h.LastAutoUpdate, 0)) > 72*time.Hour {
-		add(levelWarn, "upkeep", "auto-updates", "Automatic updates haven't run for %s", humanDuration(time.Since(time.Unix(h.LastAutoUpdate, 0)).Seconds()))
 	}
 	return v
 }
