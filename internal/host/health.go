@@ -773,9 +773,6 @@ func assess(s Snapshot, avg Averages) Verdict {
 	if h.Updates != nil && h.Updates.Security > 0 {
 		add(levelWarn, "upkeep", "security-updates", "%d security %s waiting", h.Updates.Security, plural(h.Updates.Security, "update", "updates"))
 	}
-	if h.LastAutoUpdate > 0 && time.Since(time.Unix(h.LastAutoUpdate, 0)) > 72*time.Hour {
-		add(levelWarn, "upkeep", "auto-updates", "Automatic updates haven't run for %s", humanDuration(time.Since(time.Unix(h.LastAutoUpdate, 0)).Seconds()))
-	}
 	return v
 }
 

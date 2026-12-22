@@ -311,6 +311,30 @@ func TestVerdictEscalatesToTheWorstProblem(t *testing.T) {
 	}
 }
 
+func TestVerdictIgnoresStaleAutoUpdateTimestamp(t *testing.T) {
+	stale := time.Now().Add(-40 * 24 * time.Hour).Unix()
+	upToDate := Snapshot{
+		Health: HostHealth{
+			LastAutoUpdate: stale,
+			Updates:        &Updates{Pending: 0, Security: 0},
+		},
+	}
+	if v := assess(upToDate, Averages{}); v.Level != levelOK || len(v.Reasons) != 0 {
+		t.Fatalf("up-to-date verdict with stale LastAutoUpdate = %+v, want ok with no reasons", v)
+	}
+
+	withSecurity := Snapshot{
+		Health: HostHealth{
+			LastAutoUpdate: stale,
+			Updates:        &Updates{Pending: 2, Security: 1},
+		},
+	}
+	v := assess(withSecurity, Averages{})
+	if v.Level != levelWarn || len(v.Reasons) != 1 || v.Reasons[0].Key != "upkeep/security-updates" || v.Reasons[0].Text != "1 security update waiting" {
+		t.Fatalf("security-updates verdict = %+v, want warn upkeep/security-updates", v)
+	}
+}
+
 func TestHistoryRollsSecondsIntoMinutesAndDownsamples(t *testing.T) {
 	h := NewHistory()
 	start := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
