@@ -9,7 +9,7 @@ Server and uptime monitoring in Go, with two independently deployed services.
 
 ## Get started
 
-For native Host monitoring, install Go 1.27.2 or later and run from the repository root:
+For native Host monitoring, install Go 1.27.5 or later and run from the repository root:
 
 ```sh
 go run ./cmd/host
@@ -37,8 +37,8 @@ cd cloud/dashboard && pnpm check
 
 | Service | Published image | Compose configuration |
 | --- | --- | --- |
-| Host | `ghcr.io/thekiharani/monitor` | [deploy/compose.yml](deploy/compose.yml) |
-| Cloud | `ghcr.io/thekiharani/monitor-cloud` | [cloud/compose.prod.yml](cloud/compose.prod.yml) |
+| Host | `ghcr.io/thekiharani/monitor` | [deploy/compose.yaml](deploy/compose.yaml) |
+| Cloud | `ghcr.io/thekiharani/monitor-cloud` | [cloud/compose.prod.yaml](cloud/compose.prod.yaml) |
 
 Host includes `smartctl`; drive access requires the [SMART configuration](HOST.md#drive-health-and-host-upkeep). Cloud includes its dashboard, migrations, operator CLI and remote probe command. Its Compose stack runs migrations before starting the app. Database backups are managed outside the application.
 
