@@ -151,6 +151,7 @@ export function Billing() {
   >(null);
   const [selectedCurrency, setSelectedCurrency] = useState<"KES" | "USD">("KES");
   const [method, setMethod] = useState<"card" | "mpesa">("card");
+  const [renderedAt] = useState(() => Date.now());
   const billingQuery = useQuery({
     queryKey: queryKeys.billing,
     queryFn: () =>
@@ -235,15 +236,15 @@ export function Billing() {
       errorToast(err, "We couldn't start your renewal. Your plan is unchanged. Please try again."),
   });
 
+  const { mutate: triggerRenew } = renewMutation;
   const renewPlan = searchParams.get("renew") as PaidPlan | null;
   useEffect(() => {
     if (!renewPlan || renewTriggeredRef.current || !billingQuery.data) return;
     if (renewPlan === "starter" || renewPlan === "pro" || renewPlan === "business") {
       renewTriggeredRef.current = true;
-      renewMutation.mutate(renewPlan);
+      triggerRenew(renewPlan);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [renewPlan, billingQuery.data]);
+  }, [renewPlan, billingQuery.data, triggerRenew]);
 
   const verifyInlinePayment = (reference: string) => {
     void api<{ data: { status: string } }>(
@@ -350,14 +351,17 @@ export function Billing() {
     billing.subscription?.status !== "non_renewing" &&
     periodEnd !== null &&
     (billing.subscription?.status === "past_due" ||
-      periodEnd.getTime() - Date.now() < 4 * 24 * 60 * 60 * 1000);
+      periodEnd.getTime() - renderedAt < 4 * 24 * 60 * 60 * 1000);
   const checkout = (plan: PaidPlan) =>
     actionMutation.mutate(
       `/api/dashboard/v1/billing/checkout?plan=${plan}&method=${currency === "USD" ? "card" : method}&currency=${currency}`,
     );
   const changePlan = (plan: PaidPlan) => {
     if (complimentary) return;
-    if (!currentPlan) return checkout(plan);
+    if (!currentPlan) {
+      checkout(plan);
+      return;
+    }
     if (planRank(plan) > planRank(currentPlan)) {
       checkout(plan);
     } else if (planRank(plan) < planRank(currentPlan)) {
