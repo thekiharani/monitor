@@ -53,8 +53,8 @@ One root `go.mod` builds both products. Cloud configuration lives in `cloud/.env
 2. Make sure the shared `norialabs` Docker network is running, with its `noria_postgres` (PostgreSQL 18) and `noria_mailpit` containers. Create the database and its two roles once:
 
    ```text
-   docker exec noria_postgres psql -U admin_444888 -d postgres -c "CREATE ROLE monitor LOGIN PASSWORD 'monitor_local';"
-   docker exec noria_postgres psql -U admin_444888 -d postgres -c "CREATE DATABASE monitor_core OWNER monitor;"
+   docker exec postgres psql -U admin_444888 -d postgres -c "CREATE ROLE monitor LOGIN PASSWORD 'monitor_local';"
+   docker exec postgres psql -U admin_444888 -d postgres -c "CREATE DATABASE monitor_core OWNER monitor;"
    psql "postgres://monitor:monitor_local@localhost:5452/monitor_core" -v app_password=monitor_app_local -f cloud/db/provision/app_role.sql
    ```
 
